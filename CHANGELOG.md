@@ -7,6 +7,12 @@
   and adapted it into this separate companion add-on and maintains the added
   SG1/Stellar Archive integration.
 
+## 1.2.1
+
+- Clear all four red Iris indicators when an incomplete incoming dial ends,
+  including when the Iris auto-opened before the dialing timeout.
+- Defer LED cleanup while Lamp Mode owns the strip.
+
 ## 1.2.0
 
 - Blocks the direct-write kawoosh animation before its first frame when the

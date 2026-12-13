@@ -23,5 +23,9 @@
     "timeout": 900
   },
   "archive_integration_files": ["classes/web_server.py"],
+  "update_notes": [
+    "Clears the four red Iris LEDs after an incomplete incoming dial, even if the Iris auto-opened before timeout.",
+    "Defers LED cleanup while Lamp Mode owns the strip."
+  ],
   "restart_required": true
 }

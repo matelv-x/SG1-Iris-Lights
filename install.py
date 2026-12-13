@@ -271,7 +271,7 @@ def install(root, dry_run=False, update=False):
     if state_file.exists():
         if not update:
             raise ValueError('SG1 Iris Lights is already installed; use --update')
-        uninstall(root, dry_run=dry_run)
+        uninstall(root, dry_run=dry_run, updating=True)
         if dry_run:
             print('Update dry run complete; the installed version can be removed safely.')
             return
@@ -322,7 +322,7 @@ def install(root, dry_run=False, update=False):
     print('Installed SG1 Iris Lights {}. Backup: {}'.format(VERSION, backup))
 
 
-def uninstall(root, dry_run=False):
+def uninstall(root, dry_run=False, updating=False):
     state_file = root / STATE
     if not state_file.is_file():
         raise ValueError('SG1 Iris Lights is not installed by this installer')
@@ -339,8 +339,11 @@ def uninstall(root, dry_run=False):
             restored[name] = (backup / name).read_text(encoding='utf-8')
         else:
             restored[name] = without_owned_blocks(current.decode('utf-8'), name)
+    shipped = additions() if updating else {}
     for name, expected in manifest['added'].items():
-        if digest((root / name).read_bytes()) != expected:
+        current_hash = digest((root / name).read_bytes())
+        # A gate may already have the exact incoming update applied locally.
+        if current_hash != expected and (name not in shipped or current_hash != digest(shipped[name].read_bytes())):
             raise ValueError('Refusing to remove later changes in {}'.format(name))
     if dry_run:
         print('Uninstall dry run complete; no files changed.')

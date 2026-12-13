@@ -98,7 +98,7 @@ class IrisLights:
             self.pulse_until = 0.0
             if not closed:
                 self.clear_pending = True
-                self.clear_indices = self.indices
+                self.clear_indices = tuple(sorted(set(self.clear_indices) | set(self.indices)))
                 self.steady_visible = False
             self._save()
             return self.status_unlocked()
@@ -126,7 +126,7 @@ class IrisLights:
             self.pulse_until = 0.0
             if not enabled or old_indices != self.indices:
                 self.clear_pending = True
-                self.clear_indices = old_indices
+                self.clear_indices = tuple(sorted(set(self.clear_indices) | set(old_indices)))
             self._save()
             return self.status_unlocked()
 
@@ -217,10 +217,6 @@ class IrisLights:
         with self.lock:
             closed = self.closed and self.enabled
             indices = self.indices
-            clear_pending = self.clear_pending
-            clear_indices = self.clear_indices
-            self.clear_pending = False
-            self.clear_indices = ()
             auto_incoming = self.auto_incoming
             auto_open_seconds = self.auto_open_seconds
             closed_since = self.closed_since
@@ -239,21 +235,25 @@ class IrisLights:
             if closed and auto_incoming:
                 self.set_closed(False, manual=False)
                 closed = False
-                clear_pending = True
-                clear_indices = indices
         if warning_due and self.show_closed():
             self._play_incoming_warning()
         if (closed and auto_open_seconds and closed_since is not None
                 and now - closed_since >= auto_open_seconds):
             self.set_closed(False)
             closed = False
-            clear_pending = True
-            clear_indices = indices
         idle = self._idle()
-        if clear_pending and idle:
-            for index in clear_indices:
-                self.pixels[index] = (0, 0, 0)
-            self.pixels.show()
+        if idle:
+            # While dialing or while Lamp Mode owns the strip, retain the cleanup.
+            with self.lock:
+                if self.clear_pending:
+                    for index in self.clear_indices:
+                        self.pixels[index] = (0, 0, 0)
+                    self.pixels.show()
+                    self.clear_pending = False
+                    self.clear_indices = ()
+                    log = getattr(self.stargate, 'log', None)
+                    if log is not None:
+                        log.log('SG1 Iris Lights: cleared indicator on idle strip')
         if closed and not idle and not self.stargate.wormhole_active:
             if not self.steady_visible:
                 self.show_closed()

@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from tempfile import NamedTemporaryFile
 
 
 SOURCE = Path(__file__).resolve().parent
@@ -89,7 +90,7 @@ def validate_prerequisites(root):
         raise ValueError('SG1 web/js folder is missing')
 
 
-def changed_files(root):
+def changed_files(root, restored=None):
     validate_prerequisites(root)
     paths = [
         'classes/StargateMilkyWay/stargate.py',
@@ -105,7 +106,7 @@ def changed_files(root):
         path = root / name
         if not path.is_file():
             raise ValueError('Missing {}'.format(name))
-        old[name] = path.read_text(encoding='utf-8')
+        old[name] = restored[name] if restored and name in restored else path.read_text(encoding='utf-8')
     if any(MARKER in text for text in old.values()):
         raise ValueError('SG1 Iris Lights is already or partially installed')
     if any('PHYSICAL_IRIS_INDICATOR_BEGIN' in text for text in old.values()):
@@ -161,9 +162,13 @@ def changed_files(root):
         '            if request_path == "/get/is_alive":\n',
         '            # SG1_IRIS_LIGHTS_END\n\n'
         '            elif request_path == "/get/is_alive":\n', 1)
+    archive_post_anchors = tuple(dict.fromkeys(
+        line for line in text.splitlines(keepends=True)
+        if line.strip() == '# STELLAR_ARCHIVE_MAINTENANCE_POST_BEGIN'
+    ))
     text = insert_one_of(text, (
                   '            ##### DO ACTION HANDLERS BELOW ####\n',
-                  '                                                                                    # STELLAR_ARCHIVE_MAINTENANCE_POST_BEGIN\n',
+                  *archive_post_anchors,
                   ),
                   '            # SG1_IRIS_LIGHTS_BEGIN\n'
                   '            if self.path == "/update/iris_lights":\n'
@@ -266,19 +271,31 @@ def additions():
     }
 
 
+def atomic_write(path, content, mode):
+    with NamedTemporaryFile(dir=path.parent, prefix='.sg1-iris-lights-', delete=False) as temporary:
+        temp_path = Path(temporary.name)
+        try:
+            temporary.write(content)
+            temporary.flush()
+            os.chmod(temp_path, mode)
+            os.replace(temp_path, path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
 def install(root, dry_run=False, update=False):
     state_file = root / STATE
+    previous = None
+    restored = {}
     if state_file.exists():
         if not update:
             raise ValueError('SG1 Iris Lights is already installed; use --update')
-        uninstall(root, dry_run=dry_run, updating=True)
-        if dry_run:
-            print('Update dry run complete; the installed version can be removed safely.')
-            return
-    old, new = changed_files(root)
+        previous, restored = removal_plan(root, updating=True)
+    old, new = changed_files(root, restored)
     added = additions()
+    previous_additions = set(previous['added']) if previous else set()
     for name in added:
-        if (root / name).exists():
+        if (root / name).exists() and name not in previous_additions:
             raise ValueError('Refusing to replace existing {}'.format(name))
     print('Will edit:', *new, sep='\n  ')
     print('Will add:', *added, sep='\n  ')
@@ -293,12 +310,19 @@ def install(root, dry_run=False, update=False):
         backup = Path(str(backup_base) + '-{}'.format(suffix))
         suffix += 1
     manifest = {'schema': 1, 'version': VERSION, 'backup': str(backup), 'modified': {}, 'added': {}}
+    touched = {root / name for name in (*new, *added, *previous_additions)} | {state_file}
+    before = {path: (path.read_bytes(), path.stat().st_mode & 0o777) if path.exists() else None
+              for path in touched}
     for name in old:
         destination = backup / name
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / name, destination)
+        if name in restored:
+            destination.write_bytes(old[name].encode('utf-8'))
+            os.chmod(destination, before[root / name][1])
+        else:
+            shutil.copy2(root / name, destination)
         manifest['modified'][name] = {
-            'before': digest((root / name).read_bytes()),
+            'before': digest(destination.read_bytes()),
             'after': digest(new[name].encode('utf-8')),
         }
     for name, source in added.items():
@@ -306,23 +330,25 @@ def install(root, dry_run=False, update=False):
     try:
         for name, content in new.items():
             path = root / name
-            temporary = path.with_suffix(path.suffix + '.sg1-iris-lights-tmp')
-            temporary.write_text(content, encoding='utf-8')
-            os.replace(temporary, path)
+            atomic_write(path, content.encode('utf-8'), before[path][1])
         for name, source in added.items():
-            shutil.copy2(source, root / name)
+            path = root / name
+            atomic_write(path, source.read_bytes(), source.stat().st_mode & 0o777)
+        for name in previous_additions - added.keys():
+            (root / name).unlink()
         state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        atomic_write(state_file, (json.dumps(manifest, indent=2) + '\n').encode('utf-8'), 0o644)
     except Exception:
-        for name in old:
-            shutil.copy2(backup / name, root / name)
-        for name in added:
-            (root / name).unlink(missing_ok=True)
+        for path, saved in before.items():
+            if saved is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_write(path, *saved)
         raise
     print('Installed SG1 Iris Lights {}. Backup: {}'.format(VERSION, backup))
 
 
-def uninstall(root, dry_run=False, updating=False):
+def removal_plan(root, updating=False):
     state_file = root / STATE
     if not state_file.is_file():
         raise ValueError('SG1 Iris Lights is not installed by this installer')
@@ -345,6 +371,12 @@ def uninstall(root, dry_run=False, updating=False):
         # A gate may already have the exact incoming update applied locally.
         if current_hash != expected and (name not in shipped or current_hash != digest(shipped[name].read_bytes())):
             raise ValueError('Refusing to remove later changes in {}'.format(name))
+    return manifest, restored
+
+
+def uninstall(root, dry_run=False):
+    manifest, restored = removal_plan(root)
+    state_file = root / STATE
     if dry_run:
         print('Uninstall dry run complete; no files changed.')
         return

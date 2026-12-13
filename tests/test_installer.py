@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,6 +108,47 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((self.root / name).read_bytes(), content, name)
         self.assertTrue(settings.is_file())
         self.assertFalse((self.root / 'classes/StargateMilkyWay/iris_lights.py').exists())
+
+    def test_updates_with_standard_archive_post_marker(self):
+        path = self.root / 'classes/web_server.py'
+        text = path.read_text(encoding='utf-8').replace(
+            '            ##### DO ACTION HANDLERS BELOW ####',
+            '            # STELLAR_ARCHIVE_MAINTENANCE_POST_BEGIN')
+        path.write_text(text, encoding='utf-8')
+        INSTALLER.install(self.root)
+        INSTALLER.install(self.root, update=True)
+        self.assertEqual(path.read_text(encoding='utf-8').count('SG1_IRIS_LIGHTS_BEGIN'), 2)
+
+    def test_bad_upgrade_anchor_leaves_installed_files_intact(self):
+        INSTALLER.install(self.root)
+        path = self.root / 'classes/web_server.py'
+        path.write_text(path.read_text(encoding='utf-8').replace(
+            '##### DO ACTION HANDLERS BELOW ####', '# Later unsupported POST layout'),
+            encoding='utf-8')
+        files = [*INSTALLER.additions(), *FILES, INSTALLER.STATE]
+        before = {name: (self.root / name).read_bytes() for name in files}
+        with self.assertRaisesRegex(ValueError, 'expected one supported insertion point'):
+            INSTALLER.install(self.root, update=True)
+        self.assertEqual({name: (self.root / name).read_bytes() for name in files}, before)
+
+    def test_failed_upgrade_write_restores_previous_installation(self):
+        INSTALLER.install(self.root)
+        files = [*INSTALLER.additions(), *FILES, INSTALLER.STATE]
+        before = {name: (self.root / name).read_bytes() for name in files}
+        original = INSTALLER.atomic_write
+        fail_once = True
+
+        def fail_manifest(path, content, mode):
+            nonlocal fail_once
+            if fail_once and path == self.root / INSTALLER.STATE:
+                fail_once = False
+                raise OSError('simulated write failure')
+            return original(path, content, mode)
+
+        with mock.patch.object(INSTALLER, 'atomic_write', side_effect=fail_manifest):
+            with self.assertRaisesRegex(OSError, 'simulated write failure'):
+                INSTALLER.install(self.root, update=True)
+        self.assertEqual({name: (self.root / name).read_bytes() for name in files}, before)
 
     def test_requires_sg1_iris(self):
         (self.root / 'web/retro/js/iris.js').unlink()

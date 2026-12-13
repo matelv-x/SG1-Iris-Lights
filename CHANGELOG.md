@@ -7,6 +7,12 @@
   and adapted it into this separate companion add-on and maintains the added
   SG1/Stellar Archive integration.
 
+## 1.2.2
+
+- Supports the Stellar Archive POST hook at its current indentation.
+- Validates an update before editing the installed add-on and restores the
+  previous installation if a write fails.
+
 ## 1.2.1
 
 - Clear all four red Iris indicators when an incomplete incoming dial ends,

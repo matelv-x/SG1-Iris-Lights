@@ -2,6 +2,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +81,27 @@ class IrisLightsTests(unittest.TestCase):
                             if i not in (4, 34, 65, 95)))
         self.gate.lamp_mode = True
         self.assertEqual(self.lights.overlay(blue), blue)
+
+    def test_auto_open_cleanup_survives_dial_timeout_and_lamp_mode(self):
+        self.gate.address_buffer_incoming = [14, 3]
+        self.gate.locked_chevrons_incoming = 2
+        self.lights.set_preferences(True, 3, 0, True, 45)
+        with patch('iris_lights.monotonic', return_value=100):
+            self.lights.tick(100)
+        with patch('iris_lights.monotonic', return_value=145):
+            self.lights.tick(145)
+            self.lights.tick(145.1)
+        self.assertFalse(self.lights.closed)
+        self.assertTrue(self.lights.clear_pending)
+        self.gate.address_buffer_incoming.clear()
+        self.gate.locked_chevrons_incoming = 0
+        self.gate.lamp_mode = True
+        self.lights.tick(160)
+        self.assertTrue(self.lights.clear_pending)
+        self.gate.lamp_mode = False
+        self.lights.tick(161)
+        self.assertFalse(self.lights.clear_pending)
+        self.assertEqual(self.gate.wh_manager.pixels.colors, [(0, 0, 0)] * 122)
 
     def test_idle_flash_and_persistence(self):
         self.lights.set_closed(True)
